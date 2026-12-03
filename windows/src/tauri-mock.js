@@ -10,6 +10,17 @@ if (!window.__TAURI__) {
           document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
           return false; // 浏览器只能确认发起下载，不能声称落盘成功。
         }
+        if (cmd === 'get_shortcuts' || cmd === 'save_shortcuts') {
+          const key = 'todo_shortcuts';
+          if (cmd === 'save_shortcuts') {
+            const combos = Object.values(args.preferences).filter(Boolean)
+              .map(value => value.toLowerCase().replace(/\s/g, '').split('+').sort().join('+'));
+            if (new Set(combos).size !== combos.length) throw new Error('两个操作需要使用不同的快捷键');
+            localStorage.setItem(key, JSON.stringify(args.preferences));
+          }
+          const preferences = JSON.parse(localStorage.getItem(key) || '{"toggle":"Alt+T","quick_add":"Alt+Q"}');
+          return { preferences, warning: '浏览器预览仅保存设置；全局快捷键在桌面端生效。' };
+        }
         if (cmd === 'get_app_config') {
           return { time_tracking_enabled: true, ...JSON.parse(localStorage.getItem('todo_app_config') || '{"sync_mode":"local","local_sync_path":""}') };
         }

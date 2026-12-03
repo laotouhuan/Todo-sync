@@ -251,7 +251,7 @@ class TodoViewModel(private val repository: TodoRepository, val configManager: C
             initialValue = HealthMetrics()
         )
     val isSyncing = repository.isSyncing
-    internal val personalPlanning = com.todo.app.data.repository.createPersonalPlanningRepository(configManager.context, configManager)
+    internal val personalPlanning = com.todo.app.data.repository.createPersonalPlanningRepository(configManager.context, configManager, viewModelScope)
     internal val planningSync = personalPlanning.state.map { snapshot -> snapshot.settings?.let { it.first to snapshot.phase } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _personalSyncRunning = MutableStateFlow(false)

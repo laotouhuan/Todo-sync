@@ -3464,6 +3464,44 @@ function initApp() {
 
     // 设置同步目录/WebDAV
     const settingsBtn = document.getElementById('settings-btn');
+    const shortcutDialog = document.getElementById('shortcut-dialog');
+    const shortcutForm = document.getElementById('shortcut-form');
+    const shortcutStatus = document.getElementById('shortcut-status');
+    const editShortcuts = document.getElementById('edit-shortcuts');
+    editShortcuts?.addEventListener('click', async () => {
+        editShortcuts.disabled = true;
+        try {
+            const { preferences, warning } = await invoke('get_shortcuts');
+            shortcutForm.elements.toggle.value = preferences.toggle;
+            shortcutForm.elements.quick_add.value = preferences.quick_add;
+            shortcutStatus.textContent = warning;
+            shortcutDialog.showModal();
+        } catch (e) {
+            showToast('读取快捷键失败：' + String(e));
+        } finally {
+            editShortcuts.disabled = false;
+        }
+    });
+    document.getElementById('shortcut-cancel')?.addEventListener('click', () => shortcutDialog.close());
+    shortcutForm?.addEventListener('submit', async event => {
+        event.preventDefault();
+        const submit = shortcutForm.querySelector('[type="submit"]');
+        if (submit.disabled) return;
+        submit.disabled = true;
+        try {
+            const preferences = {
+                toggle: shortcutForm.elements.toggle.value.trim(),
+                quick_add: shortcutForm.elements.quick_add.value.trim()
+            };
+            const { warning } = await invoke('save_shortcuts', { preferences });
+            shortcutDialog.close();
+            showToast(warning || '快捷键已保存');
+        } catch (e) {
+            shortcutStatus.textContent = String(e);
+        } finally {
+            submit.disabled = false;
+        }
+    });
     bindRecordRecoverySettings(document, invoke, () => appState.appConfig);
     bindRecordSandbox(document, invoke);
     const statsPlanning = document.getElementById('stats-planning');

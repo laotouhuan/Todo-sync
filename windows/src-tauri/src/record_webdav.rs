@@ -156,6 +156,47 @@ fn authenticated(client: &Client, binding: &WebDavBinding, method: Method, url: 
     client.request(method, url).basic_auth(&binding.username, Some(&binding.password)).header("Cache-Control", "no-cache")
 }
 
+async fn verify_fixed_file(client: &Client, binding: &WebDavBinding, dataset: &Url, kind: &str, hash: &str) -> Result<(), String> {
+    let url = dataset.join(&format!("{kind}.{hash}.json")).map_err(|_| "RECORD_DAV_INVALID_TARGET")?;
+    let response = authenticated(client, binding, Method::GET, url).send().await.map_err(|_| "RECORD_DAV_NETWORK")?;
+    if response.status() != 200 {
+        return Err(format!("RECORD_DAV_HTTP_{}", response.status().as_u16()));
+    }
+    if digest(&bounded(response).await?) != hash { return Err("RECORD_DAV_TARGET_MISMATCH".into()); }
+    Ok(())
+}
+
+async fn read_object(client: &Client, binding: &WebDavBinding, url: Url) -> Result<Option<String>, String> {
+    let response = authenticated(client, binding, Method::GET, url).send().await.map_err(|_| "RECORD_DAV_NETWORK")?;
+    match response.status().as_u16() {
+        200 => Ok(Some(STANDARD.encode(bounded(response).await?))),
+        404 => Ok(None),
+        status => Err(format!("RECORD_DAV_HTTP_{status}")),
+    }
+}
+
+#[tauri::command]
+pub async fn read_record_webdav_batch(binding: WebDavBinding, names: Vec<String>) -> Result<Vec<Result<Option<String>, String>>, String> {
+    let dataset = binding.dataset_url()?;
+    read_batch(dav_client()?, &binding, &dataset, &names).await
+}
+
+async fn read_batch(client: &Client, binding: &WebDavBinding, dataset: &Url, names: &[String]) -> Result<Vec<Result<Option<String>, String>>, String> {
+    if !(1..=4).contains(&names.len()) || !names.iter().all(|name| valid_record_name(name)) {
+        return Err("RECORD_DAV_INVALID_REQUEST".into());
+    }
+    futures_util::future::try_join(
+        verify_fixed_file(client, binding, dataset, "dataset", &binding.pin.descriptor_sha256),
+        verify_fixed_file(client, binding, dataset, "baseline", &binding.pin.baseline_sha256),
+    ).await?;
+    let mut reads = Vec::with_capacity(names.len());
+    for name in names {
+        let url = dataset.join(name).map_err(|_| "RECORD_DAV_INVALID_TARGET")?;
+        reads.push(read_object(client, binding, url));
+    }
+    Ok(futures_util::future::join_all(reads).await)
+}
+
 async fn execute(
     client: &Client,
     binding: &WebDavBinding,
@@ -202,29 +243,12 @@ async fn execute(
         }
         _ => return Err("RECORD_DAV_INVALID_REQUEST".into()),
     };
-    for (kind, hash) in [
-        ("dataset", &binding.pin.descriptor_sha256),
-        ("baseline", &binding.pin.baseline_sha256),
-    ] {
-        let response = request(
-            Method::GET,
-            dataset
-                .join(&format!("{kind}.{hash}.json"))
-                .map_err(|_| "RECORD_DAV_INVALID_TARGET")?,
-        )
-        .send()
-        .await
-        .map_err(|_| "RECORD_DAV_NETWORK")?;
-        if response.status() != 200 {
-            return Err(format!("RECORD_DAV_HTTP_{}", response.status().as_u16()));
-        }
-        if digest(&bounded(response).await?) != *hash {
-            return Err("RECORD_DAV_TARGET_MISMATCH".into());
-        }
-    }
+    verify_fixed_file(client, binding, &dataset, "dataset", &binding.pin.descriptor_sha256).await?;
+    verify_fixed_file(client, binding, &dataset, "baseline", &binding.pin.baseline_sha256).await?;
     let url = dataset
         .join(&relative)
         .map_err(|_| "RECORD_DAV_INVALID_TARGET")?;
+    if action == "read" { return read_object(client, binding, url).await; }
     let mut builder = request(method, url);
     if matches!(action, "list" | "read_capabilities" | "read_focus") {
         builder = builder
@@ -243,8 +267,7 @@ async fn execute(
         ("list" | "read_capabilities" | "read_focus", 207) => String::from_utf8(bounded(response).await?)
             .map(Some)
             .map_err(|_| "RECORD_DAV_INVALID_LIST".into()),
-        ("read", 200) => Ok(Some(STANDARD.encode(bounded(response).await?))),
-        ("read", 404) | ("write", 201 | 412) | ("write_planning", 201 | 204 | 412) => Ok(None),
+        ("write", 201 | 412) | ("write_planning", 201 | 204 | 412) => Ok(None),
         ("read_capabilities" | "read_focus", 404) | ("create_capabilities" | "create_focus", 201 | 405) => Ok(None),
         ("write", 204) => Err("RECORD_DAV_CREATE_UNVERIFIED".into()),
         _ => Err(format!("RECORD_DAV_HTTP_{status}")),
@@ -264,6 +287,56 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[test]
+    fn four_history_reads_share_one_pair_of_target_checks() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/native-record-journal/series-causal-replay.json")).unwrap();
+        let binding: WebDavBinding = serde_json::from_value(json!({
+            "endpoint": "https://example.test/dav/", "directory": [], "username": "fake",
+            "password": "fake", "pin": fixture["pin"]
+        })).unwrap();
+        let descriptor = bytes(fixture["descriptor"]["content"].as_str().unwrap()).unwrap();
+        let baseline = json!({ "protocol": binding.pin.protocol, "dataset_id": binding.pin.dataset_id,
+            "data": fixture["baseline"] });
+        let baseline = record_sync_codec_lab::canonicalize(&baseline.to_string()).unwrap().into_bytes();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/dataset/", listener.local_addr().unwrap())).unwrap();
+        let names: Vec<_> = (0..4).map(|i| format!("records/10000000-0000-4000-8000-00000000000{i}.{}.json", "a".repeat(64))).collect();
+        let server = thread::spawn(move || {
+            let mut paths = Vec::new();
+            for stream in listener.incoming().take(6) {
+                let mut socket = stream.unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut input = BufReader::new(&mut socket);
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                loop {
+                    line.clear();
+                    assert_ne!(input.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" { break; }
+                }
+                let body = if path.starts_with("/dataset/dataset.") { descriptor.as_slice() }
+                    else if path.starts_with("/dataset/baseline.") { baseline.as_slice() }
+                    else { path.as_bytes() };
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+                socket.write_all(body).unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+        let contents = tauri::async_runtime::block_on(async {
+            let client = Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+            read_batch(&client, &binding, &url, &names).await.unwrap()
+        });
+        let paths = server.join().unwrap();
+        assert!(paths[..2].iter().any(|path| path.starts_with("/dataset/dataset.")));
+        assert!(paths[..2].iter().any(|path| path.starts_with("/dataset/baseline.")));
+        for (item, name) in contents.into_iter().zip(names) {
+            assert_eq!(item.unwrap().unwrap(), STANDARD.encode(format!("/dataset/{name}")));
+        }
+    }
 
     #[test]
     fn target_verification_distinguishes_http_failure_from_changed_bytes() {

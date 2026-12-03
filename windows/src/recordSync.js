@@ -71,7 +71,8 @@ export async function syncRecordJournal(invoke, { pin, descriptor, baseline }, t
         for (let offset = 0; offset < names.length; offset += 4) {
             const batch = names.slice(offset, offset + 4);
             batch.forEach(name => attempted.add(name));
-            const results = await Promise.allSettled(batch.map(name => transport.read(name)));
+            const results = transport.readBatch ? await transport.readBatch(batch) :
+                await Promise.allSettled(batch.map(name => transport.read(name)));
             for (const [index, name] of batch.entries()) {
                 const result = results[index];
                 if (result.status === 'rejected') {

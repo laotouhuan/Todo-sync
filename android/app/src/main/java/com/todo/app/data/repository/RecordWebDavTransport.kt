@@ -10,6 +10,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -70,13 +73,30 @@ internal class RecordWebDavTransport(
     override suspend fun read(name: String): String? {
         val url = target(name)
         verifyTarget()
-        return execute(url, "GET") {
+        return readObject(url)
+    }
+
+    override suspend fun readBatch(names: List<String>): List<Result<String?>> {
+        if (names.size !in 1..4) integrity("RECORD_DAV_INVALID_REQUEST")
+        val urls = names.map(::target)
+        val verified = network {
+            coroutineScope {
+                val descriptor = async(Dispatchers.IO) { verifyFile("dataset", pin.descriptor_sha256) }
+                verifyFile("baseline", pin.baseline_sha256)
+                descriptor.await()
+            }
+        }
+        verified.exceptionOrNull()?.let { error -> return names.map { Result.failure(error) } }
+        return parallelReads(urls, ::readObject)
+    }
+
+    private fun readObject(url: HttpUrl): String? =
+        execute(url, "GET") {
             if (it.code == 404) null else {
                 expect(it, 200)
                 Base64.getEncoder().encodeToString(bounded(it))
             }
         }
-    }
 
     override suspend fun write(name: String, content: String) {
         val url = target(name)
@@ -176,11 +196,14 @@ internal class RecordWebDavTransport(
     }
 
     private fun verifyTarget() {
-        for ((kind, expected) in listOf("dataset" to pin.descriptor_sha256, "baseline" to pin.baseline_sha256)) {
-            execute(dataset.resolve("$kind.$expected.json")!!, "GET") {
-                expect(it, 200)
-                if (sha(bounded(it)) != expected) integrity("RECORD_DAV_TARGET_MISMATCH")
-            }
+        verifyFile("dataset", pin.descriptor_sha256)
+        verifyFile("baseline", pin.baseline_sha256)
+    }
+
+    private fun verifyFile(kind: String, expected: String) {
+        execute(dataset.resolve("$kind.$expected.json")!!, "GET") {
+            expect(it, 200)
+            if (sha(bounded(it)) != expected) integrity("RECORD_DAV_TARGET_MISMATCH")
         }
     }
 

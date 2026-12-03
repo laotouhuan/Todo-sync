@@ -51,6 +51,7 @@ window.__TAURI__ = {event:{listen:async()=>()=>{}},core:{invoke:async (command,a
         objects.set(target,files);
         return;
     }
+    case 'read_record_webdav_batch': return args.names.map(name => ({ Ok: files.get(name) ?? null }));
     case 'request_record_webdav': {
         if(args.action==='list') {
             const root='/dav/synthetic/'+args.binding.pin.namespace+'records/';

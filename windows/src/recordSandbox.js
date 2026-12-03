@@ -124,6 +124,8 @@ export async function openRecordSandbox(invoke, target, onState, onError, interv
             const saved = await submitLocalRecord(invoke, binding, pendingIntent);
             pendingIntent = null;
             onState(withFocus(saved));
+            // 本机提交完成后即安排上传，手动刷新可以复用同一轮同步。
+            if (webDav && !stopped && saved.journal.pending.length) void syncOnce().then(onState, onError);
         } catch (error) {
             const code = error?.message ?? String(error);
             if (['RECORD_WRITE_STALE', 'RECORD_DATASET_FROZEN'].includes(code) || code.startsWith('INVALID_')) pendingIntent = null;

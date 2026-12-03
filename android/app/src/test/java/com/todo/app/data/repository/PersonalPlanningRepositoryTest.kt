@@ -45,10 +45,29 @@ class PersonalPlanningRepositoryTest {
         override suspend fun close() { closed = true }
     }
 
+    @Test fun cloudEditSchedulesUploadWithoutWaitingForPollOrNetwork() = runBlocking {
+        val confirmed = initial()
+        val pending = confirmed.copy(preview = confirmed.preview.copy(
+            journal = confirmed.preview.journal.copy(pending = listOf("记录"))))
+        val session = Session(pending).apply { syncResult = confirmed; gate = CompletableDeferred() }
+        val repository = PersonalPlanningRepository(this, { settings() }) { session }
+        val (_, saved) = repository.change(settings(), JsonObject(emptyMap()), null)
+        assertTrue(saved)
+        yield()
+        try {
+            assertEquals(1, session.syncCalls)
+            assertEquals(SyncPhase.RUNNING, repository.state.value.phase)
+        } finally {
+            session.gate!!.complete(Unit)
+        }
+        yield()
+        assertEquals(SyncPhase.IDLE, repository.state.value.phase)
+    }
+
     @Test fun coldSyncWithoutStatisticsCreatesAndSyncsPlanningSession() = runBlocking {
         val session = Session(initial())
         var opens = 0
-        val repository = PersonalPlanningRepository({ settings() }) { opens++; session }
+        val repository = PersonalPlanningRepository(this, { settings() }) { opens++; session }
         assertNull(repository.state.value.data)
         assertTrue(repository.sync())
         assertEquals(1, opens)
@@ -62,7 +81,7 @@ class PersonalPlanningRepositoryTest {
 
     @Test fun syncWaitsForPlanningAndFailedRequestsCanRetryWithoutOpeningPage() = runBlocking {
         val session = Session(initial()).apply { gate = CompletableDeferred(); failure = IOException("模拟网络失败") }
-        val repository = PersonalPlanningRepository({ settings() }) { session }
+        val repository = PersonalPlanningRepository(this, { settings() }) { session }
         val syncing = async { repository.sync() }
         while (session.syncCalls == 0) yield()
         assertFalse(syncing.isCompleted)
@@ -79,7 +98,7 @@ class PersonalPlanningRepositoryTest {
     @Test fun loadFailurePreservesReasonAndNextManualSyncReopens() = runBlocking {
         val session = Session(initial())
         var attempts = 0
-        val repository = PersonalPlanningRepository({ settings() }) {
+        val repository = PersonalPlanningRepository(this, { settings() }) {
             if (++attempts == 1) throw IOException("模拟读取失败")
             session
         }
@@ -94,7 +113,7 @@ class PersonalPlanningRepositoryTest {
         var selected = settings()
         val old = Session(initial()).apply { gate = CompletableDeferred() }
         val next = Session(initial())
-        val repository = PersonalPlanningRepository({ selected }) { if (it.first == "A") old else next }
+        val repository = PersonalPlanningRepository(this, { selected }) { if (it.first == "A") old else next }
         val syncing = async { repository.sync() }
         while (old.syncCalls == 0) yield()
         selected = settings("B")
@@ -111,7 +130,7 @@ class PersonalPlanningRepositoryTest {
     @Test fun writesAndManualSyncReuseOneSessionAndSerialize() = runBlocking {
         val session = Session(initial()).apply { gate = CompletableDeferred() }
         var opens = 0
-        val repository = PersonalPlanningRepository({ settings() }) { opens++; session }
+        val repository = PersonalPlanningRepository(this, { settings() }) { opens++; session }
         val syncing = async { repository.sync() }
         while (session.syncCalls == 0) yield()
         val writing = async { repository.change(settings(), JsonObject(emptyMap()), null) }
@@ -126,7 +145,7 @@ class PersonalPlanningRepositoryTest {
 
     @Test fun independentLocalPlanningIsRetainedAndNeverReportedAsCloudSuccess() = runBlocking {
         val session = Session(initial(), connectedCloud = false, retainedLocal = true)
-        val repository = PersonalPlanningRepository({ settings() }) { session }
+        val repository = PersonalPlanningRepository(this, { settings() }) { session }
         assertFalse(repository.sync())
         assertEquals(0, session.syncCalls)
         assertEquals(SyncPhase.FAILED, repository.state.value.phase)
@@ -136,7 +155,7 @@ class PersonalPlanningRepositoryTest {
 
     @Test fun cancellationDoesNotLeavePermanentRunningState() = runBlocking {
         val session = Session(initial())
-        val repository = PersonalPlanningRepository({ settings() }) { session }
+        val repository = PersonalPlanningRepository(this, { settings() }) { session }
         assertTrue(repository.sync())
         session.gate = CompletableDeferred()
         val syncing = async { repository.sync() }
@@ -153,7 +172,7 @@ class PersonalPlanningRepositoryTest {
         val session = Session(initial).apply {
             syncResult = initial.copy(preview = initial.preview.copy(view = null), syncIncomplete = true)
         }
-        val repository = PersonalPlanningRepository({ settings() }) { session }
+        val repository = PersonalPlanningRepository(this, { settings() }) { session }
         assertFalse(repository.sync())
         assertEquals(initial.preview.view, repository.state.value.data?.preview?.view)
         assertEquals(SyncPhase.FAILED, repository.state.value.phase)

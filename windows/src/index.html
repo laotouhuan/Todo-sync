@@ -500,6 +500,7 @@
 
           <!-- 3. 个性偏好 -->
           <div id="panel-pref" class="settings-panel">
+            <button type="button" id="edit-shortcuts" class="ui-button">全局快捷键…</button>
             <div class="input-group">
               <label for="setting-default-due-date">默认任务截止日期</label>
               <select id="setting-default-due-date" class="custom-select">
@@ -710,6 +711,18 @@
       </div>
     </div>
   </div>
+
+  <dialog id="shortcut-dialog" class="learning-dialog settings-dialog" aria-labelledby="shortcut-title">
+    <h3 id="shortcut-title">全局快捷键</h3>
+    <form id="shortcut-form">
+      <p class="ui-note">输入组合名称，例如 Alt+T。留空可关闭对应快捷键。</p>
+      <label>显示／隐藏主窗口<input name="toggle" type="text" spellcheck="false" autocomplete="off" placeholder="已关闭" /></label>
+      <label>快速添加<input name="quick_add" type="text" spellcheck="false" autocomplete="off" placeholder="已关闭" /></label>
+      <p id="shortcut-status" role="status" class="ui-note"></p>
+      <button type="button" id="shortcut-cancel" class="ui-button">取消</button>
+      <button type="submit" class="ui-button primary">保存快捷键</button>
+    </form>
+  </dialog>
 
   <!-- Copy Options Modal -->
   <div id="copy-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="copy-modal-title" style="display: none; z-index: var(--z-modal-confirm);">

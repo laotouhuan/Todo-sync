@@ -401,7 +401,7 @@ class NativeRecordRecoveryTest {
     }
     @Test fun webDavBindsBytesAndSendsConditionalCreate() = runBlocking {
         val parent = complete.records[1]
-        val paths = mutableListOf<String>()
+        val paths = java.util.Collections.synchronizedList(mutableListOf<String>())
         var badListing = false
         var writeStatus = 412
         val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
@@ -436,6 +436,12 @@ class NativeRecordRecoveryTest {
         assertNull(transport.read(parent.name))
         transport.write(parent.name, parent.content)
         assertEquals(9, paths.size)
+        paths.clear()
+        val names = complete.records.map { it.name }
+        assertEquals(List(names.size) { null }, transport.readBatch(names).map { it.getOrThrow() })
+        assertEquals(2 + names.size, paths.size)
+        assertEquals(1, paths.count { it.endsWith("dataset.${pin.descriptor_sha256}.json") })
+        assertEquals(1, paths.count { it.endsWith("baseline.${pin.baseline_sha256}.json") })
         badListing = true
         assertEquals("RECORD_DAV_INVALID_LIST", runCatching { transport.list() }.exceptionOrNull()?.message)
         writeStatus = 204

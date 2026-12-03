@@ -98,7 +98,7 @@ to-do list/
 
 **Windows (Rust/Tauri)**：
 - `tauri` v2（含 `tray-icon` 特性）
-- `tauri-plugin-global-shortcut` v2 — 全局快捷键 `Ctrl+Shift+Space`（快速添加）、`Ctrl+Shift+T`（显示/隐藏）
+- `tauri-plugin-global-shortcut` v2 — 全局快捷键默认使用 `Alt+Q`（快速添加）、`Alt+T`（显示/隐藏），可在本机偏好中自定义或关闭；注册与保存见 `windows/src-tauri/src/shortcuts.rs`。
 - `notify` v6 — 文件变更监听
 - `fs2` — 文件锁（读共享锁 / 写排他锁）
 - `reqwest` — WebDAV HTTP 请求

@@ -6,7 +6,9 @@ import com.todo.app.data.model.SyncPhase
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -40,6 +42,7 @@ internal interface PersonalPlanningSession {
 
 /** 同步按钮和统计页共享会话；页面是否存在不影响同步，配置切换后不发布旧目标结果。 */
 internal class PersonalPlanningRepository(
+    private val scope: CoroutineScope,
     private val settings: () -> PlanningSettings,
     private val createSession: suspend (PlanningSettings) -> PersonalPlanningSession
 ) {
@@ -79,14 +82,15 @@ internal class PersonalPlanningRepository(
         }
     }
 
-    suspend fun sync(): Boolean = mutex.withLock {
-        val target = settings()
+    suspend fun sync(): Boolean = mutex.withLock { syncLocked(settings()) }
+
+    private suspend fun syncLocked(target: PlanningSettings): Boolean {
         val previous = mutableState.value.takeIf { it.settings == target } ?: PersonalPlanningSnapshot(target)
         publish(previous.copy(phase = SyncPhase.RUNNING, syncError = null))
-        try {
+        return try {
             val opened = ensureSession(target)
             val next = if (opened.connectedCloud) opened.sync() else opened.open()
-            if (settings() != target) return@withLock false
+            if (settings() != target) return false
             val error = when {
                 opened.retainedLocal -> "本机已有独立的计划与评分，已保留在本机，尚未接入云端计划同步"
                 next.preview.view == null -> "计划与评分暂不可用，请重试读取"
@@ -130,16 +134,25 @@ internal class PersonalPlanningRepository(
         val opened = ensureSession(target)
         val result = operation(opened)
         val current = mutableState.value
-        val phase = if (opened.connectedCloud && result.first.preview.journal.pending.isNotEmpty()) SyncPhase.RUNNING else current.phase
+        val pending = opened.connectedCloud && result.first.preview.journal.pending.isNotEmpty()
+        val phase = if (pending) SyncPhase.RUNNING else current.phase
         publish(current.copy(settings = target, data = result.first, phase = phase))
+        if (result.second && pending) scope.launch {
+            mutex.withLock {
+                // 若排队期间已同步、已失败或切换清单，留给相应会话处理。
+                val latest = mutableState.value
+                if (settings() == target && latest.settings == target && latest.phase == SyncPhase.RUNNING &&
+                    latest.data?.preview?.journal?.pending?.isNotEmpty() == true) syncLocked(target)
+            }
+        }
         result
     }
 }
 
 private val planningPreferencesLock = Any()
 
-internal fun createPersonalPlanningRepository(context: Context, config: ConfigManager) =
-    PersonalPlanningRepository(config::planningSettings) { (target, cloud) ->
+internal fun createPersonalPlanningRepository(context: Context, config: ConfigManager, scope: CoroutineScope) =
+    PersonalPlanningRepository(scope, config::planningSettings) { (target, cloud) ->
         withContext(Dispatchers.IO) {
             val preferences = context.getSharedPreferences("personal-planning", Context.MODE_PRIVATE)
             val key = "target-$target"

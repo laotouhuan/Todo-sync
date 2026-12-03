@@ -7,6 +7,11 @@ const integrityCodes = new Set([
     'RECORD_DAV_SIZE_LIMIT', 'RECORD_DAV_CREATE_UNVERIFIED'
 ]);
 
+function transportError(error) {
+    const code = error?.message ?? String(error);
+    return integrityCodes.has(code) ? new RecordTransportIntegrityError(code) : error;
+}
+
 export function createRecordWebDavTransport(invoke, input, initialization = null) {
     const binding = structuredClone(input);
     const collection = new URL(binding.endpoint);
@@ -19,9 +24,7 @@ export function createRecordWebDavTransport(invoke, input, initialization = null
         try {
             return await invoke('request_record_webdav', { binding, action, name, content });
         } catch (error) {
-            const code = error?.message ?? String(error);
-            if (integrityCodes.has(code)) throw new RecordTransportIntegrityError(code);
-            throw error;
+            throw transportError(error);
         }
     }
     async function readCollection(action, url) {
@@ -47,9 +50,7 @@ export function createRecordWebDavTransport(invoke, input, initialization = null
                 try {
                     await invoke('initialize_planning_webdav', { binding, descriptor: initialization.descriptor, baseline: initialization.baseline });
                 } catch (error) {
-                    const code = error?.message ?? String(error);
-                    if (integrityCodes.has(code)) throw new RecordTransportIntegrityError(code);
-                    throw error;
+                    throw transportError(error);
                 }
                 joined = true;
             }
@@ -68,6 +69,15 @@ export function createRecordWebDavTransport(invoke, input, initialization = null
             await createCollection('create_focus', 'read_focus', focus);
         },
         read: name => request('read', name),
+        async readBatch(names) {
+            try {
+                const items = await invoke('read_record_webdav_batch', { binding, names });
+                return items.map(item => Object.hasOwn(item, 'Ok') ? { status: 'fulfilled', value: item.Ok } :
+                    { status: 'rejected', reason: transportError(item.Err) });
+            } catch (error) {
+                return names.map(() => ({ status: 'rejected', reason: transportError(error) }));
+            }
+        },
         write: (name, content) => request(initialization ? 'write_planning' : 'write', name, content)
     };
 }

@@ -3,19 +3,16 @@ pub mod record_journal;
 mod record_recovery;
 mod record_folder;
 mod record_webdav;
+mod shortcuts;
 
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Manager, AppHandle, Emitter,
 };
-use tauri_plugin_global_shortcut::ShortcutState;
 use notify::{Watcher, RecursiveMode, Event};
 use std::time::Duration;
 use std::thread;
-
-// 硬编码快捷键常量
-const SHORTCUTS: &[&str] = &["ctrl+shift+space", "ctrl+shift+t"];
 
 /// 文件轮询检查间隔（毫秒）
 const FILE_POLL_INTERVAL_MS: u64 = 5000;
@@ -187,40 +184,20 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 设置全局快捷键
-fn setup_shortcuts() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    // 独立调试实例不抢占正式版快捷键，发布构建始终保留快捷键。
-    let shortcuts = if cfg!(debug_assertions) && std::env::var_os("TODO_UI_TEST").is_some() {
-        Vec::new()
-    } else {
-        SHORTCUTS.to_vec()
-    };
-    tauri_plugin_global_shortcut::Builder::new()
-        .with_shortcuts(shortcuts)
-        .expect("Failed to register shortcuts")
-        .with_handler(|app, shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                use tauri_plugin_global_shortcut::{Code, Modifiers};
-
-                if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::Space) {
-                    if let Some(window) = app.get_webview_window("main") {
-                        if let Err(e) = window.show() {
-                            log::warn!("Failed to show window: {e}");
-                        }
-                        if let Err(e) = window.unminimize() {
-                            log::warn!("Failed to unminimize window: {e}");
-                        }
-                        if let Err(e) = window.set_focus() {
-                            log::warn!("Failed to set focus on window: {e}");
-                        }
-                        let _ = app.emit("trigger-quick-add", "show");
-                    }
-                } else if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyT) {
-                    toggle_window(app);
-                }
-            }
-        })
-        .build()
+/// 唤起主窗口并打开闪电录入。
+fn quick_add(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(e) = window.show() {
+            log::warn!("Failed to show window: {e}");
+        }
+        if let Err(e) = window.unminimize() {
+            log::warn!("Failed to unminimize window: {e}");
+        }
+        if let Err(e) = window.set_focus() {
+            log::warn!("Failed to set focus on window: {e}");
+        }
+        let _ = app.emit("trigger-quick-add", "show");
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -235,7 +212,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(setup_shortcuts())
+        .plugin(shortcuts::plugin())
         .manage(webdav_client)
         .manage(CollaborationHttpClient(reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
@@ -244,6 +221,7 @@ pub fn run() {
         .manage(github_client)
         .setup(|app| {
             setup_tray(app)?;
+            shortcuts::initialize(app.handle());
 
             watch_file(app.handle().clone());
 
@@ -260,10 +238,13 @@ pub fn run() {
             record_folder::read_record_folder,
             record_folder::write_record_folder,
             record_webdav::request_record_webdav,
+            record_webdav::read_record_webdav_batch,
             record_webdav::initialize_planning_webdav,
             todo_store::read_personal_target,
             todo_store::activate_personal_target,
             get_app_version,
+            shortcuts::get_shortcuts,
+            shortcuts::save_shortcuts,
             start_drag,
             set_always_on_top,
             restart_app,

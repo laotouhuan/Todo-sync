@@ -8,7 +8,8 @@ function deferred() {
     return { promise, resolve };
 }
 
-for (const editQueued of [false, true]) test(`计划同步合并请求时保留排队修改：${editQueued}`, async () => {
+for (const trigger of ['manual', 'edit-and-manual', 'edit']) test(`计划同步触发与排队修改：${trigger}`, async () => {
+    const editQueued = trigger !== 'manual';
     const entered = deferred(), release = deferred();
     let lists = 0;
     const target = { datasetId: 'ec000000-0000-4000-8000-000000000001',
@@ -16,7 +17,7 @@ for (const editQueued of [false, true]) test(`计划同步合并请求时保留�
     const invoke = async (command, args) => {
         if (command === 'prepare_record_recovery_commit') return { receipt: {}, preview: {
             operation_set: 'planning/1', baseline: Buffer.from(args.request.baseline, 'base64').toString(),
-            journal: { records: [], pending: [], unread: [] }, dependencies: { missing: [] }, records: []
+            journal: { records: [], pending: args.request.intent ? ['待发送记录'] : [], unread: [] }, dependencies: { missing: [] }, records: []
         } };
         if (command === 'initialize_planning_webdav') return;
         if (command === 'commit_record_recovery') return;
@@ -33,9 +34,10 @@ for (const editQueued of [false, true]) test(`计划同步合并请求时保留�
     try {
         await entered.promise;
         const edit = editQueued ? session.change({ kind: 'rate', date: '2026-11-15', score: 3 }) : Promise.resolve();
-        const manual = session.sync();
+        const manual = trigger === 'edit' ? Promise.resolve() : session.sync();
         release.resolve();
         await Promise.all([edit, manual]);
+        await new Promise(resolve => setImmediate(resolve));
         assert.equal(lists, editQueued ? 2 : 1, '只有中间没有修改时才复用同一轮同步');
         await session.sync();
         assert.equal(lists, editQueued ? 3 : 2, '上一轮已结束后仍须重新请求云端');

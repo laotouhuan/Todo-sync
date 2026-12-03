@@ -28,6 +28,33 @@ test('增量轮询跳过已同步历史，完整复核仍逐条读取', async ()
     assert.equal(reads, 2);
 });
 
+test('云端历史在同一批复核，区分单条网络失败与目标异常', async () => {
+    const collection = '/dav/' + binding.pin.namespace + 'records/';
+    let failure;
+    let batches = 0;
+    const transport = createRecordWebDavTransport(async (command, args) => {
+        if (command === 'read_record_webdav_batch') {
+            batches++;
+            assert.deepEqual(args.names, [parent.name, child.name]);
+            if (failure) throw failure;
+            return [{ Ok: parent.content }, { Err: 'RECORD_DAV_HTTP_429' }];
+        }
+        assert.equal(args.action, 'list');
+        return `<d:multistatus xmlns:d="DAV:"><d:response><d:href>${collection}</d:href></d:response></d:multistatus>`;
+    }, { endpoint: 'https://example.test/dav/', directory: [], pin: binding.pin });
+    const invoke = async () => ({ receipt: {}, preview: {
+        operation_set: 'lab-collaboration/2', baseline: base,
+        journal: { ...sample.journal, records: [parent, child], pending: [], unread: [] },
+        dependencies: { missing: [] }, records: [raw(parent), raw(child)]
+    } });
+    const result = await syncRecordJournal(invoke, binding, transport);
+    assert.deepEqual(result.readFailures, [child.name]);
+    assert.equal(result.transportError, 'RECORD_DAV_HTTP_429');
+    failure = 'RECORD_DAV_TARGET_MISMATCH';
+    await assert.rejects(syncRecordJournal(invoke, binding, transport), RecordTransportIntegrityError);
+    assert.equal(batches, 2);
+});
+
 test('目录限流后本轮停止请求并保留错误码', async () => {
     const invoke = async () => ({ receipt: {}, preview: {
         operation_set: 'lab-collaboration/2', baseline: base,

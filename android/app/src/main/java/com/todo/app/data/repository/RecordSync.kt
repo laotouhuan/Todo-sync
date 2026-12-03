@@ -18,6 +18,7 @@ internal interface RecordTransport {
     val namespace: String
     suspend fun list(): List<String>
     suspend fun read(name: String): String?
+    suspend fun readBatch(names: List<String>): List<Result<String?>> = parallelReads(names, ::read)
     suspend fun write(name: String, content: String)
 }
 
@@ -86,9 +87,7 @@ internal suspend fun syncRecordJournal(
         if (names.isEmpty()) break
         // 只并行读取，校验与落盘仍按原顺序执行，限制并发避免压满 WebDAV。
         for (batch in names.chunked(4)) {
-            val results = coroutineScope {
-                batch.map { name -> async { network { transport.read(name) } } }.awaitAll()
-            }
+            val results = transport.readBatch(batch)
             for ((index, name) in batch.withIndex()) {
                 val content = results[index].getOrNull()
                 if (results[index].isFailure) transportError = results[index].exceptionOrNull()?.message ?: "RECORD_DAV_NETWORK"
@@ -121,7 +120,11 @@ internal suspend fun syncRecordJournal(
     RecordSyncResult(state, listed.isFailure, readFailures, uploadFailures, transportError)
 }
 
-private suspend inline fun <T> network(action: () -> T): Result<T> = try {
+internal suspend fun <T> parallelReads(items: List<T>, read: suspend (T) -> String?): List<Result<String?>> = coroutineScope {
+    items.map { item -> async { network { read(item) } } }.awaitAll()
+}
+
+internal suspend inline fun <T> network(action: () -> T): Result<T> = try {
     currentCoroutineContext().ensureActive()
     val result = action()
     currentCoroutineContext().ensureActive()
